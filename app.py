@@ -30,11 +30,11 @@ def upper_frame(rows):
     return df
 
 def main():
-    st.markdown("""<style>[data-testid=stTextInput] input:not([type=password]) {text-transform:uppercase;} </style>""",unsafe_allow_html=True)
+    st.markdown("""<style>[data-testid=stTextInput] input:not([type=password]) {text-transform:uppercase;} [data-testid=stSidebar] button {justify-content:flex-start; border-radius:8px; min-height:44px;} [data-testid=stSidebar] button[kind=primary] {background:#176b32;color:white;border-color:#176b32;} </style>""",unsafe_allow_html=True)
     if st.session_state.pop('reset_ficha',False):
-        for k in list(st.session_state):
-            if k.startswith('None_') or k in ('ficha_select','ficha_search','ficha_filter'):
-                del st.session_state[k]
+        st.session_state['ficha_generation']=st.session_state.get('ficha_generation',0)+1
+        for k in ('ficha_select','ficha_search','ficha_filter','ficha_last_search'):
+            st.session_state.pop(k,None)
     if st.session_state.pop('saved_ficha',False): st.success('REGISTRO SALVO COM SUCESSO.')
     st.sidebar.image('logo.png')
     st.title('CONTROLE DE FICHAS – CAPPTAR')
@@ -64,33 +64,56 @@ def main():
     if not rows: st.session_state.clear(); st.rerun()
     u=rows[0]; admin=u['perfil']=='Administrador'; finance=u['perfil']!='Operador'
     st.sidebar.write((u['nome']+' | '+u['perfil']).upper())
-    if st.sidebar.button('SAIR'): st.session_state.clear(); st.rerun()
     pages=['Fichas']+(['Relatórios'] if finance else [])+(['Gestão de usuários','Histórico'] if admin else [])
-    page=st.sidebar.radio('MENU',pages,format_func=str.upper)
+    st.sidebar.divider()
+    st.sidebar.caption('MENU PRINCIPAL')
+    if st.session_state.get('nav_page') not in pages:
+        st.session_state.nav_page=pages[0]
+    icons={'Fichas':':material/folder_open:','Relatórios':':material/bar_chart:','Gestão de usuários':':material/group:','Histórico':':material/history:'}
+    def navigate(target):
+        st.session_state.nav_page=target
+    for target in pages:
+        st.sidebar.button(target.upper(),icon=icons[target],key='nav_'+target,
+                          type='primary' if st.session_state.nav_page==target else 'secondary',
+                          use_container_width=True,on_click=navigate,args=(target,))
+    st.sidebar.divider()
+    if st.sidebar.button('SAIR DO SISTEMA',icon=':material/logout:',use_container_width=True):
+        st.session_state.clear(); st.rerun()
+    page=st.session_state.nav_page
     if page=='Fichas':
         search=st.text_input('PESQUISAR PLACA, NOME OU CÓDIGO',key='ficha_search')
         status=st.selectbox('FILTRAR STATUS',['Todos']+STATUS,key='ficha_filter',format_func=str.upper)
         data=query('SELECT * FROM capptar.fichas ORDER BY id DESC')
-        data=[r for r in data if (status=='Todos' or r['status']==status) and any(search.casefold() in str(r[k] or '').casefold() for k in ['placa','nome','codigo_controle'])]
+        data=[r for r in data if (status=='Todos' or r['status']==status) and (any(search.strip().casefold() in str(r[k] or '').casefold() for k in ['placa','nome','codigo_controle']) or search.strip().upper().replace('-','').replace(' ','') in str(r['placa'] or '').upper().replace('-','').replace(' ',''))]
         st.write(f'{len(data)} FICHA(S)')
         st.dataframe(upper_frame([{FIELDS.get(k,k):r[k] for k in list(FIELDS)+['status']} for r in data]),hide_index=True)
-        choices={r['id']:r for r in data}; fid=st.selectbox('SELECIONAR FICHA',[None]+list(choices),key='ficha_select',format_func=lambda x:'NOVA FICHA' if x is None else (choices[x]['codigo_controle']+' | '+choices[x]['placa']).upper())
+        choices={r['id']:r for r in data}
+        normalized=lambda v: str(v or '').strip().upper().replace('-','').replace(' ','')
+        search_signature=(search,status)
+        if st.session_state.get('ficha_last_search')!=search_signature:
+            exact=[r['id'] for r in data if search.strip() and normalized(r['placa'])==normalized(search)]
+            st.session_state['ficha_select']=exact[0] if len(exact)==1 else (data[0]['id'] if search.strip() and len(data)==1 else None)
+            st.session_state['ficha_last_search']=search_signature
+        if st.session_state.get('ficha_select') not in [None]+list(choices):
+            st.session_state['ficha_select']=None
+        fid=st.selectbox('SELEÇÃO ATUAL',[None]+list(choices),key='ficha_select',format_func=lambda x:'NOVA FICHA' if x is None else str(choices[x]['placa']).upper())
         old=choices.get(fid,{})
-        with st.container(key=f'ficha_{fid}'):
-            cols=st.columns(3); vals={k:cols[i%3].text_input(label.upper(),value=str(old.get(k) or "").upper() or '',key=f'{fid}_{k}') for i,(k,label) in enumerate(FIELDS.items())}
-            s=st.selectbox('STATUS',STATUS,index=STATUS.index(old.get('status','Não localizado')),key=f'{fid}_status',format_func=str.upper)
+        prefix=f"ficha_{st.session_state.get('ficha_generation',0)}_{fid}"
+        with st.container(key=prefix):
+            cols=st.columns(3); vals={k:cols[i%3].text_input(label.upper(),value=str(old.get(k) or '').upper(),key=f'{prefix}_{k}') for i,(k,label) in enumerate(FIELDS.items())}
+            s=st.selectbox('STATUS',STATUS,index=STATUS.index(old.get('status','Não localizado')),key=f'{prefix}_status',format_func=str.upper)
             existing=query('SELECT * FROM capptar.apreensoes WHERE ficha_id=%s',(fid,)) if fid else []
             prior=existing[0] if existing else None
             record=s=='Apreendido' and not prior
             edit=False
             if prior:
                 st.info('APREENSÃO JÁ REGISTRADA.')
-                if finance: edit=st.checkbox('EDITAR VALORES',key=f'{fid}_edit')
+                if finance: edit=st.checkbox('EDITAR VALORES',key=f'{prefix}_edit')
             if record and not finance: st.warning('SOLICITE A UM SUPERVISOR O REGISTRO DA APREENSÃO.')
             if finance and (record or edit):
                 st.subheader('REGISTRO DE APREENSÃO')
-                d=st.date_input('DATA DA APREENSÃO',prior['data_apreensao'] if prior else date.today(),format='DD/MM/YYYY',key=f'{fid}_date',disabled=edit)
-                amounts=[st.number_input(label,min_value=0.0,value=float(prior[k]) if prior else 0.0,step=0.01,format='%.2f',key=f'{fid}_{k}') for k,label in zip(MONEY,['HONORÁRIOS','REMOÇÃO','EXTRA','CHAVEIRO','OUTROS'])]
+                d=st.date_input('DATA DA APREENSÃO',prior['data_apreensao'] if prior else date.today(),format='DD/MM/YYYY',key=f'{prefix}_date',disabled=edit)
+                amounts=[st.number_input(label,min_value=0.0,value=float(prior[k]) if prior else 0.0,step=0.01,format='%.2f',key=f'{prefix}_{k}') for k,label in zip(MONEY,['HONORÁRIOS','REMOÇÃO','EXTRA','CHAVEIRO','OUTROS'])]
                 st.write('TOTAL: R$ '+f'{sum(amounts):,.2f}'.replace(',','X').replace('.',',').replace('X','.'))
             if st.button('SALVAR FICHA',disabled=record and not finance):
                 vals={k:v.strip().upper() for k,v in vals.items()}
@@ -146,7 +169,7 @@ except Exception as exc:
     import logging
     # Never log raw exception messages: they may contain credentials or data.
     state = getattr(exc, 'sqlstate', None)
-    logging.error('CAPPTAR: TIPO=%S SQLSTATE=%S', type(exc).__name__, state)
+    logging.error('CAPPTAR: TIPO=%s SQLSTATE=%s', type(exc).__name__, state)
     st.error('NÃO FOI POSSÍVEL CONCLUIR A OPERAÇÃO.')
     if isinstance(exc, psycopg.OperationalError):
         msg = str(exc).lower()
