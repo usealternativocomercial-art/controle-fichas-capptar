@@ -10,6 +10,8 @@ st.set_page_config(page_title='Capptar | Controle de Fichas', layout='wide')
 ph=PasswordHasher()
 STATUS=['Localizado','Não localizado','Aguardando mandado','Pedir mandado','Apreendido','Restituído','Removido']
 FIELDS={'marca':'Marca','modelo':'Modelo','ano':'Ano','cor':'Cor','placa':'Placa','assessoria':'Assessoria','banco':'Banco','nome':'Nome','codigo_controle':'Código do controle'}
+FIELDS.update({'radar_interno':'Radar interno','radar_externo':'Radar externo'})
+RADARS=('radar_interno','radar_externo')
 MONEY=['honorarios','remocao','extra','chaveiro','outros']
 def conn():
     return psycopg.connect(st.secrets['DATABASE_URL'], sslmode='require', row_factory=dict_row, connect_timeout=10)
@@ -65,7 +67,7 @@ def main():
     if not rows: st.session_state.clear(); st.rerun()
     u=rows[0]; admin=u['perfil']=='Administrador'; finance=u['perfil']!='Operador'
     st.sidebar.write((u['nome']+' | '+u['perfil']).upper())
-    pages=['Fichas']+(['Relatórios'] if finance else [])+(['Gestão de usuários','Histórico'] if admin else [])
+    pages=['Fichas','Relatórios']+(['Gestão de usuários','Histórico'] if admin else [])
     st.sidebar.divider()
     st.sidebar.caption('MENU PRINCIPAL')
     if st.session_state.get('nav_page') not in pages:
@@ -133,9 +135,14 @@ def main():
             st.session_state.ficha_mode='home' if mode=='new' else 'lookup'; st.rerun()
         prefix=f"ficha_{st.session_state.get('ficha_generation',0)}_{fid}"
         with st.container(key=prefix):
-            cols=st.columns(3); vals={k:cols[i%3].text_input(label.upper(),value=str(old.get(k) or '').upper(),key=f'{prefix}_{k}') for i,(k,label) in enumerate(FIELDS.items())}
+            cols=st.columns(3); vals={k:cols[i%3].text_input(label.upper(),value=str(old.get(k) or '').upper(),key=f'{prefix}_{k}') for i,(k,label) in enumerate((k,label) for k,label in FIELDS.items() if k not in RADARS)}
+            radar_cols=st.columns(2)
+            for i,k in enumerate(RADARS):
+                options=['SIM','NÃO']
+                current=old.get(k)
+                vals[k]=radar_cols[i].radio(FIELDS[k].upper()+' *',options,index=options.index(current) if current in options else None,horizontal=True,key=f'{prefix}_{k}')
             s=st.selectbox('STATUS',STATUS,index=STATUS.index(old.get('status','Não localizado')),key=f'{prefix}_status',format_func=str.upper)
-            existing=query('SELECT * FROM capptar.apreensoes WHERE ficha_id=%s',(fid,)) if fid else []
+            existing=query(('SELECT *' if finance else 'SELECT id')+' FROM capptar.apreensoes WHERE ficha_id=%s',(fid,)) if fid else []
             prior=existing[0] if existing else None
             record=s=='Apreendido' and not prior
             edit=False
@@ -149,13 +156,15 @@ def main():
                 amounts=[st.number_input(label,min_value=0.0,value=float(prior[k]) if prior else 0.0,step=0.01,format='%.2f',key=f'{prefix}_{k}') for k,label in zip(MONEY,['HONORÁRIOS','REMOÇÃO','EXTRA','CHAVEIRO','OUTROS'])]
                 st.write('TOTAL: R$ '+f'{sum(amounts):,.2f}'.replace(',','X').replace('.',',').replace('X','.'))
             if st.button('SALVAR FICHA',disabled=record and not finance):
-                vals={k:v.strip().upper() for k,v in vals.items()}
+                if any(vals[k] not in ('SIM','NÃO') for k in RADARS):
+                    st.error('RESPONDA RADAR INTERNO E RADAR EXTERNO.'); return
+                vals={k:vals[k].strip().upper() for k in FIELDS}
                 vals['placa']=vals['placa'].replace('-','').replace(' ','')
                 if prior and vals['placa'] != str(old['placa']).strip().upper().replace('-','').replace(' ',''): st.error('NÃO É POSSÍVEL ALTERAR A PLACA DE UMA FICHA COM APREENSÃO.'); return
                 if not vals['placa'] or not vals['codigo_controle']: st.error('PLACA E CÓDIGO SÃO OBRIGATÓRIOS.'); return
                 with conn() as c:
                     if fid is None:
-                        new=c.execute('INSERT INTO capptar.fichas ('+','.join(FIELDS)+',status,criado_por) VALUES ('+','.join(['%s']*11)+') RETURNING id',(*vals.values(),s,u['id'])).fetchone()['id']
+                        new=c.execute('INSERT INTO capptar.fichas ('+','.join(FIELDS)+',status,criado_por) VALUES ('+','.join(['%s']*(len(FIELDS)+2))+') RETURNING id',(*vals.values(),s,u['id'])).fetchone()['id']
                     else:
                         result=c.execute('UPDATE capptar.fichas SET '+','.join(k+'=%s' for k in FIELDS)+',status=%s,atualizado_em=now() WHERE id=%s AND atualizado_em=%s RETURNING id',(*vals.values(),s,fid,old['atualizado_em'])).fetchone()
                         if not result: st.error('FICHA ALTERADA POR OUTRO USUÁRIO. RECARREGUE.'); return
@@ -171,7 +180,9 @@ def main():
                     st.session_state.ficha_mode='lookup'
                 st.rerun()
     elif page=='Relatórios':
-        kind=st.radio('TIPO',['Fichas','Financeiro de apreensões'],horizontal=True,format_func=str.upper)
+        kind=st.radio('TIPO',['Fichas','Financeiro de apreensões'] if finance else ['Fichas'],horizontal=True,format_func=str.upper,key='report_finance' if finance else 'report_operator')
+        if kind!='Fichas' and not finance:
+            st.error('ACESSO NÃO AUTORIZADO.'); return
         data=query('SELECT f.* FROM capptar.fichas f' if kind=='Fichas' else 'SELECT f.*,a.data_apreensao,a.honorarios,a.remocao,a.extra,a.chaveiro,a.outros,(a.honorarios+a.remocao+a.extra+a.chaveiro+a.outros) AS total FROM capptar.fichas f JOIN capptar.apreensoes a ON a.ficha_id=f.id')
         for k in ['status','assessoria','banco']:
             selected=st.selectbox(k.upper(),['Todos']+sorted({r[k] for r in data if r[k]})); data=[r for r in data if selected=='Todos' or r[k]==selected]
