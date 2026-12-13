@@ -194,19 +194,42 @@ def main():
         for k in safe.columns: safe[k]=safe[k].map(lambda v:"'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v)
         st.download_button('EXPORTAR CSV',safe.to_csv(index=False,sep=';').encode('utf-8-sig'),'relatorio.csv')
     elif page=='Gestão de usuários':
+        if not admin:
+            st.error('ACESSO NÃO AUTORIZADO.'); return
+        if st.session_state.pop('password_changed',False):
+            st.success('SENHA ALTERADA COM SUCESSO.')
         users=query('SELECT id,nome,login,perfil,ativo FROM capptar.usuarios ORDER BY login'); st.dataframe(upper_frame(users),hide_index=True)
-        uid=st.selectbox('USUÁRIO',[None]+[r['id'] for r in users],format_func=lambda x:'Novo usuário' if x is None else next(r['login'] for r in users if r['id']==x)); old=next((r for r in users if r['id']==uid),{})
+        uid=st.selectbox('USUÁRIO',[None]+[r['id'] for r in users],format_func=lambda x:'NOVO USUÁRIO' if x is None else next(r['login'].upper() for r in users if r['id']==x)); old=next((r for r in users if r['id']==uid),{})
         with st.form(f'user{uid}'):
-            name=st.text_input('NOME',old.get('nome','').upper()); login=st.text_input('LOGIN',old.get('login','')); roles=['Administrador','Supervisor','Operador']; role=st.selectbox('PERFIL',roles,index=roles.index(old.get('perfil','Operador')),format_func=str.upper); active=st.checkbox('ATIVO',old.get('ativo',True)); pwd=st.text_input('NOVA SENHA (MÍNIMO 12 CARACTERES)',type='password')
+            name=st.text_input('NOME',old.get('nome','').upper()); login=st.text_input('LOGIN',old.get('login','')); roles=['Administrador','Supervisor','Operador']; role=st.selectbox('PERFIL',roles,index=roles.index(old.get('perfil','Operador')),format_func=str.upper); active=st.checkbox('ATIVO',old.get('ativo',True))
+            pwd=st.text_input('SENHA (MÍNIMO 12 CARACTERES)',type='password') if uid is None else ''
             if st.form_submit_button('SALVAR USUÁRIO'):
-                if not name.strip() or not login.strip() or ((not uid or pwd) and len(pwd)<12) or (uid==u['id'] and (not active or role!='Administrador')): st.error('DADOS INVÁLIDOS OU ALTERAÇÃO DO PRÓPRIO ACESSO.'); return
+                if not name.strip() or not login.strip() or (uid is None and len(pwd)<12) or (uid==u['id'] and (not active or role!='Administrador')): st.error('DADOS INVÁLIDOS OU ALTERAÇÃO DO PRÓPRIO ACESSO.'); return
                 with conn() as c:
                     if uid:
                         c.execute('UPDATE capptar.usuarios SET nome=%s,login=%s,perfil=%s,ativo=%s WHERE id=%s',(name.strip().upper(),login.strip().lower(),role,active,uid))
-                        if pwd: c.execute('UPDATE capptar.usuarios SET senha_hash=%s WHERE id=%s',(ph.hash(pwd),uid))
                     else: c.execute('INSERT INTO capptar.usuarios(nome,login,perfil,ativo,senha_hash) VALUES (%s,%s,%s,%s,%s)',(name.strip().upper(),login.strip().lower(),role,active,ph.hash(pwd)))
                     audit(c,u['id'],'Gestão de usuário')
                 st.rerun()
+        if uid is not None:
+            st.divider()
+            st.subheader('ALTERAR SENHA DO USUÁRIO')
+            with st.form(f'password_reset_{uid}',clear_on_submit=True):
+                new_pwd=st.text_input('NOVA SENHA (MÍNIMO 12 CARACTERES)',type='password')
+                confirm=st.text_input('CONFIRMAR NOVA SENHA',type='password')
+                if st.form_submit_button('ALTERAR SENHA'):
+                    if len(new_pwd)<12 or new_pwd!=confirm:
+                        st.error('A SENHA DEVE TER NO MÍNIMO 12 CARACTERES E AS SENHAS DEVEM SER IGUAIS.'); return
+                    with conn() as c:
+                        actor=c.execute('SELECT perfil,ativo FROM capptar.usuarios WHERE id=%s FOR UPDATE',(u['id'],)).fetchone()
+                        if not actor or not actor['ativo'] or actor['perfil']!='Administrador':
+                            st.error('ACESSO NÃO AUTORIZADO.'); return
+                        target=c.execute('UPDATE capptar.usuarios SET senha_hash=%s WHERE id=%s RETURNING id',(ph.hash(new_pwd),uid)).fetchone()
+                        if not target:
+                            st.error('USUÁRIO NÃO ENCONTRADO.'); return
+                        audit(c,u['id'],f'ALTERAÇÃO DE SENHA - USUÁRIO ID {uid}')
+                    st.session_state.password_changed=True
+                    st.rerun()
     else: st.dataframe(upper_frame(query('SELECT h.*,u.login FROM capptar.historico h LEFT JOIN capptar.usuarios u ON u.id=h.usuario_id ORDER BY h.id DESC')),hide_index=True)
 try: main()
 except Exception as exc:
