@@ -116,17 +116,21 @@ def main():
                 st.session_state.ficha_mode='delete'; st.rerun()
             if mode=='delete':
                 if not admin: return
-                st.warning('CONFIRME A EXCLUSÃO DEFINITIVA. FICHAS COM APREENSÃO NÃO PODEM SER EXCLUÍDAS.')
+                st.warning('ATENÇÃO: ESTA OPERAÇÃO EXCLUIRÁ DEFINITIVAMENTE A FICHA E TODOS OS REGISTROS FINANCEIROS VINCULADOS. DESEJA CONTINUAR?')
                 if st.button('CANCELAR EXCLUSÃO'):
                     st.session_state.ficha_mode='lookup'; st.rerun()
                 if st.button('CONFIRMAR EXCLUSÃO',type='primary'):
                     with conn() as c:
-                        c.execute('SELECT id FROM capptar.fichas WHERE id=%s FOR UPDATE',(fid,))
-                        if c.execute('SELECT id FROM capptar.apreensoes WHERE ficha_id=%s',(fid,)).fetchone():
-                            st.error('EXCLUSÃO BLOQUEADA: EXISTE REGISTRO FINANCEIRO.'); return
+                        authorized=c.execute('SELECT id FROM capptar.usuarios WHERE id=%s AND ativo=true AND perfil=%s FOR SHARE',(u['id'],'Administrador')).fetchone()
+                        if not authorized:
+                            st.error('EXCLUSÃO PERMITIDA SOMENTE AO ADMINISTRADOR.'); return
+                        locked=c.execute('SELECT id FROM capptar.fichas WHERE id=%s FOR UPDATE',(fid,)).fetchone()
+                        if not locked:
+                            st.warning('FICHA NÃO ENCONTRADA.'); return
+                        removed=c.execute('DELETE FROM capptar.apreensoes WHERE ficha_id=%s',(fid,)).rowcount
                         c.execute('UPDATE capptar.historico SET ficha_id=NULL WHERE ficha_id=%s',(fid,))
                         c.execute('DELETE FROM capptar.fichas WHERE id=%s',(fid,))
-                        audit(c,u['id'],f'EXCLUSÃO DA FICHA {fid}')
+                        audit(c,u['id'],f'EXCLUSÃO DA FICHA {fid} - REGISTROS FINANCEIROS EXCLUÍDOS: {removed}')
                     st.session_state.ficha_mode='home'; st.session_state.pop('found_id',None); st.session_state.deleted_ficha=True; st.rerun()
                 return
         if mode not in ('new','edit'): return
