@@ -116,4 +116,29 @@ def main():
                 st.rerun()
     else: st.dataframe(query('SELECT h.*,u.login FROM capptar.historico h LEFT JOIN capptar.usuarios u ON u.id=h.usuario_id ORDER BY h.id DESC'),hide_index=True)
 try: main()
-except Exception: st.error('Não foi possível concluir a operação. Confira a conexão, os dados informados e se o código de controle ou login já existe.')
+except Exception as exc:
+    import logging
+    # Never log raw exception messages: they may contain credentials or data.
+    state = getattr(exc, 'sqlstate', None)
+    logging.error('Capptar: tipo=%s SQLSTATE=%s', type(exc).__name__, state)
+    st.error('Não foi possível concluir a operação.')
+    if isinstance(exc, psycopg.OperationalError):
+        msg = str(exc).lower()
+        if 'password authentication failed' in msg or 'authentication failed' in msg:
+            hint = 'Autenticação do banco recusada. Confira usuário e senha na URI.'
+        elif 'tenant or user not found' in msg:
+            hint = 'Projeto ou usuário não reconhecido pelo pooler.'
+        elif 'translate host' in msg or 'name or service not known' in msg:
+            hint = 'Servidor não encontrado. Confira o host da URI.'
+        elif 'timeout' in msg or 'timed out' in msg:
+            hint = 'Tempo de conexão excedido.'
+        else:
+            hint = 'Falha de conexão PostgreSQL. Confira a URI do Session pooler.'
+    elif isinstance(exc, KeyError) or type(exc).__name__ == 'StreamlitSecretNotFoundError':
+        hint = 'Confira as chaves DATABASE_URL e SETUP_TOKEN nos Secrets.'
+    elif isinstance(exc, psycopg.ProgrammingError):
+        hint = 'Falha de configuração ou consulta PostgreSQL.'
+    else:
+        hint = 'Falha interna. Consulte o código de diagnóstico.'
+    st.warning(hint)
+    st.caption(f'Diagnóstico: {type(exc).__name__} | SQLSTATE: {state or "indisponível"}')
