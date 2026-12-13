@@ -22,17 +22,30 @@ def verify(h,p):
     try: return ph.verify(h,p)
     except (VerificationError,ValueError): return False
 
+def upper_frame(rows):
+    df=pd.DataFrame(rows)
+    for k in df.columns:
+        df[k]=df[k].map(lambda v:v.upper() if isinstance(v,str) else v)
+    df.columns=[str(k).upper() for k in df.columns]
+    return df
+
 def main():
+    st.markdown("""<style>[data-testid=stTextInput] input:not([type=password]) {text-transform:uppercase;} </style>""",unsafe_allow_html=True)
+    if st.session_state.pop('reset_ficha',False):
+        for k in list(st.session_state):
+            if k.startswith('None_') or k in ('ficha_select','ficha_search','ficha_filter'):
+                del st.session_state[k]
+    if st.session_state.pop('saved_ficha',False): st.success('REGISTRO SALVO COM SUCESSO.')
     st.sidebar.image('logo.png')
-    st.title('Controle de Fichas – Capptar')
+    st.title('CONTROLE DE FICHAS – CAPPTAR')
     if not query('SELECT id FROM capptar.usuarios LIMIT 1'):
-        st.info('Inicialização do administrador')
+        st.info('INICIALIZAÇÃO DO ADMINISTRADOR')
         with st.form('setup'):
-            token=st.text_input('Código de inicialização',type='password')
-            pwd=st.text_input('Senha do administrador (mínimo 12 caracteres)',type='password')
-            if st.form_submit_button('Criar administrador'):
+            token=st.text_input('CÓDIGO DE INICIALIZAÇÃO',type='password')
+            pwd=st.text_input('SENHA DO ADMINISTRADOR (MÍNIMO 12 CARACTERES)',type='password')
+            if st.form_submit_button('CRIAR ADMINISTRADOR'):
                 import hmac
-                if not hmac.compare_digest(token.encode(),str(st.secrets['SETUP_TOKEN']).encode()) or len(pwd)<12: st.error('Código ou senha inválidos.'); return
+                if not hmac.compare_digest(token.encode(),str(st.secrets['SETUP_TOKEN']).encode()) or len(pwd)<12: st.error('CÓDIGO OU SENHA INVÁLIDOS.'); return
                 with conn() as c:
                     c.execute('LOCK TABLE capptar.usuarios IN EXCLUSIVE MODE')
                     if not c.execute('SELECT id FROM capptar.usuarios LIMIT 1').fetchone():
@@ -41,87 +54,100 @@ def main():
         return
     if 'uid' not in st.session_state:
         with st.form('login'):
-            login=st.text_input('Usuário'); pwd=st.text_input('Senha',type='password')
-            if st.form_submit_button('Entrar'):
+            login=st.text_input('USUÁRIO'); pwd=st.text_input('SENHA',type='password')
+            if st.form_submit_button('ENTRAR'):
                 rows=query('SELECT * FROM capptar.usuarios WHERE login=%s AND ativo',(login.strip().lower(),))
                 if rows and verify(rows[0]['senha_hash'],pwd): st.session_state.uid=rows[0]['id']; st.rerun()
-                st.error('Credenciais inválidas.')
+                st.error('CREDENCIAIS INVÁLIDAS.')
         return
     rows=query('SELECT id,nome,perfil FROM capptar.usuarios WHERE id=%s AND ativo',(st.session_state.uid,))
     if not rows: st.session_state.clear(); st.rerun()
     u=rows[0]; admin=u['perfil']=='Administrador'; finance=u['perfil']!='Operador'
-    st.sidebar.write(u['nome']+' | '+u['perfil'])
-    if st.sidebar.button('Sair'): st.session_state.clear(); st.rerun()
+    st.sidebar.write((u['nome']+' | '+u['perfil']).upper())
+    if st.sidebar.button('SAIR'): st.session_state.clear(); st.rerun()
     pages=['Fichas']+(['Relatórios'] if finance else [])+(['Gestão de usuários','Histórico'] if admin else [])
-    page=st.sidebar.radio('Menu',pages)
+    page=st.sidebar.radio('MENU',pages,format_func=str.upper)
     if page=='Fichas':
-        search=st.text_input('Pesquisar placa, nome ou código')
-        status=st.selectbox('Filtrar status',['Todos']+STATUS)
+        search=st.text_input('PESQUISAR PLACA, NOME OU CÓDIGO',key='ficha_search')
+        status=st.selectbox('FILTRAR STATUS',['Todos']+STATUS,key='ficha_filter',format_func=str.upper)
         data=query('SELECT * FROM capptar.fichas ORDER BY id DESC')
         data=[r for r in data if (status=='Todos' or r['status']==status) and any(search.casefold() in str(r[k] or '').casefold() for k in ['placa','nome','codigo_controle'])]
-        st.write(f'{len(data)} ficha(s)')
-        st.dataframe(pd.DataFrame([{FIELDS.get(k,k):r[k] for k in list(FIELDS)+['status']} for r in data]),hide_index=True)
-        choices={r['id']:r for r in data}; fid=st.selectbox('Selecionar ficha',[None]+list(choices),format_func=lambda x:'Nova ficha' if x is None else choices[x]['codigo_controle']+' | '+choices[x]['placa'])
+        st.write(f'{len(data)} FICHA(S)')
+        st.dataframe(upper_frame([{FIELDS.get(k,k):r[k] for k in list(FIELDS)+['status']} for r in data]),hide_index=True)
+        choices={r['id']:r for r in data}; fid=st.selectbox('SELECIONAR FICHA',[None]+list(choices),key='ficha_select',format_func=lambda x:'NOVA FICHA' if x is None else (choices[x]['codigo_controle']+' | '+choices[x]['placa']).upper())
         old=choices.get(fid,{})
         with st.container(key=f'ficha_{fid}'):
-            cols=st.columns(3); vals={k:cols[i%3].text_input(label,value=old.get(k) or '',key=f'{fid}_{k}') for i,(k,label) in enumerate(FIELDS.items())}
-            s=st.selectbox('Status',STATUS,index=STATUS.index(old.get('status','Não localizado')),key=f'{fid}_status')
-            record=s=='Apreendido' and old.get('status')!='Apreendido'
-            if finance and s=='Apreendido' and not record: record=st.checkbox('Registrar nova apreensão')
-            if record and not finance: st.warning('Solicite a um supervisor o registro da apreensão.')
-            if record and finance:
-                st.subheader('Registro de apreensão'); d=st.date_input('Data da apreensão',date.today()); amounts=[st.number_input(k.capitalize(),min_value=0.0,step=0.01,format='%.2f') for k in MONEY]; st.write(f'Total: R$ {sum(amounts):.2f}')
-            if st.button('Salvar ficha',disabled=record and not finance):
-                vals['placa']=vals['placa'].strip().upper(); vals['codigo_controle']=vals['codigo_controle'].strip()
-                if not vals['placa'] or not vals['codigo_controle']: st.error('Placa e código são obrigatórios.'); return
+            cols=st.columns(3); vals={k:cols[i%3].text_input(label.upper(),value=str(old.get(k) or "").upper() or '',key=f'{fid}_{k}') for i,(k,label) in enumerate(FIELDS.items())}
+            s=st.selectbox('STATUS',STATUS,index=STATUS.index(old.get('status','Não localizado')),key=f'{fid}_status',format_func=str.upper)
+            existing=query('SELECT * FROM capptar.apreensoes WHERE ficha_id=%s',(fid,)) if fid else []
+            prior=existing[0] if existing else None
+            record=s=='Apreendido' and not prior
+            edit=False
+            if prior:
+                st.info('APREENSÃO JÁ REGISTRADA.')
+                if finance: edit=st.checkbox('EDITAR VALORES',key=f'{fid}_edit')
+            if record and not finance: st.warning('SOLICITE A UM SUPERVISOR O REGISTRO DA APREENSÃO.')
+            if finance and (record or edit):
+                st.subheader('REGISTRO DE APREENSÃO')
+                d=st.date_input('DATA DA APREENSÃO',prior['data_apreensao'] if prior else date.today(),format='DD/MM/YYYY',key=f'{fid}_date',disabled=edit)
+                amounts=[st.number_input(label,min_value=0.0,value=float(prior[k]) if prior else 0.0,step=0.01,format='%.2f',key=f'{fid}_{k}') for k,label in zip(MONEY,['HONORÁRIOS','REMOÇÃO','EXTRA','CHAVEIRO','OUTROS'])]
+                st.write('TOTAL: R$ '+f'{sum(amounts):,.2f}'.replace(',','X').replace('.',',').replace('X','.'))
+            if st.button('SALVAR FICHA',disabled=record and not finance):
+                vals={k:v.strip().upper() for k,v in vals.items()}
+                vals['placa']=vals['placa'].replace('-','').replace(' ','')
+                if prior and vals['placa'] != str(old['placa']).strip().upper().replace('-','').replace(' ',''): st.error('NÃO É POSSÍVEL ALTERAR A PLACA DE UMA FICHA COM APREENSÃO.'); return
+                if not vals['placa'] or not vals['codigo_controle']: st.error('PLACA E CÓDIGO SÃO OBRIGATÓRIOS.'); return
                 with conn() as c:
                     if fid is None:
                         new=c.execute('INSERT INTO capptar.fichas ('+','.join(FIELDS)+',status,criado_por) VALUES ('+','.join(['%s']*11)+') RETURNING id',(*vals.values(),s,u['id'])).fetchone()['id']
                     else:
                         result=c.execute('UPDATE capptar.fichas SET '+','.join(k+'=%s' for k in FIELDS)+',status=%s,atualizado_em=now() WHERE id=%s AND atualizado_em=%s RETURNING id',(*vals.values(),s,fid,old['atualizado_em'])).fetchone()
-                        if not result: st.error('Ficha alterada por outro usuário. Recarregue.'); return
+                        if not result: st.error('FICHA ALTERADA POR OUTRO USUÁRIO. RECARREGUE.'); return
                         new=fid
                     if record: c.execute('INSERT INTO capptar.apreensoes(ficha_id,data_apreensao,honorarios,remocao,extra,chaveiro,outros) VALUES (%s,%s,%s,%s,%s,%s,%s)',(new,d,*amounts))
-                    audit(c,u['id'],'Cadastro' if fid is None else 'Edição',new)
-                st.success('Ficha salva.'); st.rerun()
-            if admin and fid and st.checkbox('Confirmar exclusão da ficha') and st.button('Excluir ficha'):
+                    if edit: c.execute('UPDATE capptar.apreensoes SET honorarios=%s,remocao=%s,extra=%s,chaveiro=%s,outros=%s WHERE ficha_id=%s',(*amounts,new))
+                    audit(c,u['id'],'EDIÇÃO DE VALORES' if edit else ('CADASTRO' if fid is None else 'EDIÇÃO'),new)
+                st.session_state.saved_ficha=True
+                if fid is None: st.session_state.reset_ficha=True
+                st.rerun()
+            if admin and fid and not prior and st.checkbox('CONFIRMAR EXCLUSÃO DA FICHA') and st.button('EXCLUIR FICHA'):
                 with conn() as c:
                     c.execute('UPDATE capptar.historico SET ficha_id=NULL WHERE ficha_id=%s',(fid,)); c.execute('DELETE FROM capptar.apreensoes WHERE ficha_id=%s',(fid,)); c.execute('DELETE FROM capptar.fichas WHERE id=%s',(fid,)); audit(c,u['id'],f'Exclusão da ficha {fid}')
                 st.rerun()
     elif page=='Relatórios':
-        kind=st.radio('Tipo',['Fichas','Financeiro de apreensões'],horizontal=True)
+        kind=st.radio('TIPO',['Fichas','Financeiro de apreensões'],horizontal=True,format_func=str.upper)
         data=query('SELECT f.* FROM capptar.fichas f' if kind=='Fichas' else 'SELECT f.*,a.data_apreensao,a.honorarios,a.remocao,a.extra,a.chaveiro,a.outros,(a.honorarios+a.remocao+a.extra+a.chaveiro+a.outros) AS total FROM capptar.fichas f JOIN capptar.apreensoes a ON a.ficha_id=f.id')
         for k in ['status','assessoria','banco']:
-            selected=st.selectbox(k.capitalize(),['Todos']+sorted({r[k] for r in data if r[k]})); data=[r for r in data if selected=='Todos' or r[k]==selected]
-        if st.checkbox('Filtrar por período'):
-            start=st.date_input('De',date.today().replace(day=1)); end=st.date_input('Até',date.today()); data=[r for r in data if start <= (r['criado_em'].date() if kind=='Fichas' else r['data_apreensao']) <= end]
-        df=pd.DataFrame(data); st.dataframe(df,hide_index=True); st.write(f'{len(df)} registros')
-        if 'total' in df: st.metric('Total',f'R$ {df.total.sum():.2f}')
+            selected=st.selectbox(k.upper(),['Todos']+sorted({r[k] for r in data if r[k]})); data=[r for r in data if selected=='Todos' or r[k]==selected]
+        if st.checkbox('FILTRAR POR PERÍODO'):
+            start=st.date_input('DE',date.today().replace(day=1)); end=st.date_input('ATÉ',date.today()); data=[r for r in data if start <= (r['criado_em'].date() if kind=='Fichas' else r['data_apreensao']) <= end]
+        df=pd.DataFrame(data); st.dataframe(upper_frame(data),hide_index=True); st.write(f'{len(df)} REGISTROS')
+        if 'total' in df: st.metric('TOTAL',f'R$ {df.total.sum():.2f}')
         safe=df.copy()
         for k in safe.columns: safe[k]=safe[k].map(lambda v:"'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v)
-        st.download_button('Exportar CSV',safe.to_csv(index=False,sep=';').encode('utf-8-sig'),'relatorio.csv')
+        st.download_button('EXPORTAR CSV',safe.to_csv(index=False,sep=';').encode('utf-8-sig'),'relatorio.csv')
     elif page=='Gestão de usuários':
-        users=query('SELECT id,nome,login,perfil,ativo FROM capptar.usuarios ORDER BY login'); st.dataframe(users,hide_index=True)
-        uid=st.selectbox('Usuário',[None]+[r['id'] for r in users],format_func=lambda x:'Novo usuário' if x is None else next(r['login'] for r in users if r['id']==x)); old=next((r for r in users if r['id']==uid),{})
+        users=query('SELECT id,nome,login,perfil,ativo FROM capptar.usuarios ORDER BY login'); st.dataframe(upper_frame(users),hide_index=True)
+        uid=st.selectbox('USUÁRIO',[None]+[r['id'] for r in users],format_func=lambda x:'Novo usuário' if x is None else next(r['login'] for r in users if r['id']==x)); old=next((r for r in users if r['id']==uid),{})
         with st.form(f'user{uid}'):
-            name=st.text_input('Nome',old.get('nome','')); login=st.text_input('Login',old.get('login','')); roles=['Administrador','Supervisor','Operador']; role=st.selectbox('Perfil',roles,index=roles.index(old.get('perfil','Operador'))); active=st.checkbox('Ativo',old.get('ativo',True)); pwd=st.text_input('Nova senha (mínimo 12 caracteres)',type='password')
-            if st.form_submit_button('Salvar usuário'):
-                if not name.strip() or not login.strip() or ((not uid or pwd) and len(pwd)<12) or (uid==u['id'] and (not active or role!='Administrador')): st.error('Dados inválidos ou alteração do próprio acesso.'); return
+            name=st.text_input('NOME',old.get('nome','').upper()); login=st.text_input('LOGIN',old.get('login','')); roles=['Administrador','Supervisor','Operador']; role=st.selectbox('PERFIL',roles,index=roles.index(old.get('perfil','Operador')),format_func=str.upper); active=st.checkbox('ATIVO',old.get('ativo',True)); pwd=st.text_input('NOVA SENHA (MÍNIMO 12 CARACTERES)',type='password')
+            if st.form_submit_button('SALVAR USUÁRIO'):
+                if not name.strip() or not login.strip() or ((not uid or pwd) and len(pwd)<12) or (uid==u['id'] and (not active or role!='Administrador')): st.error('DADOS INVÁLIDOS OU ALTERAÇÃO DO PRÓPRIO ACESSO.'); return
                 with conn() as c:
                     if uid:
-                        c.execute('UPDATE capptar.usuarios SET nome=%s,login=%s,perfil=%s,ativo=%s WHERE id=%s',(name,login.strip().lower(),role,active,uid))
+                        c.execute('UPDATE capptar.usuarios SET nome=%s,login=%s,perfil=%s,ativo=%s WHERE id=%s',(name.strip().upper(),login.strip().lower(),role,active,uid))
                         if pwd: c.execute('UPDATE capptar.usuarios SET senha_hash=%s WHERE id=%s',(ph.hash(pwd),uid))
-                    else: c.execute('INSERT INTO capptar.usuarios(nome,login,perfil,ativo,senha_hash) VALUES (%s,%s,%s,%s,%s)',(name,login.strip().lower(),role,active,ph.hash(pwd)))
+                    else: c.execute('INSERT INTO capptar.usuarios(nome,login,perfil,ativo,senha_hash) VALUES (%s,%s,%s,%s,%s)',(name.strip().upper(),login.strip().lower(),role,active,ph.hash(pwd)))
                     audit(c,u['id'],'Gestão de usuário')
                 st.rerun()
-    else: st.dataframe(query('SELECT h.*,u.login FROM capptar.historico h LEFT JOIN capptar.usuarios u ON u.id=h.usuario_id ORDER BY h.id DESC'),hide_index=True)
+    else: st.dataframe(upper_frame(query('SELECT h.*,u.login FROM capptar.historico h LEFT JOIN capptar.usuarios u ON u.id=h.usuario_id ORDER BY h.id DESC')),hide_index=True)
 try: main()
 except Exception as exc:
     import logging
     # Never log raw exception messages: they may contain credentials or data.
     state = getattr(exc, 'sqlstate', None)
-    logging.error('Capptar: tipo=%s SQLSTATE=%s', type(exc).__name__, state)
-    st.error('Não foi possível concluir a operação.')
+    logging.error('CAPPTAR: TIPO=%S SQLSTATE=%S', type(exc).__name__, state)
+    st.error('NÃO FOI POSSÍVEL CONCLUIR A OPERAÇÃO.')
     if isinstance(exc, psycopg.OperationalError):
         msg = str(exc).lower()
         if 'password authentication failed' in msg or 'authentication failed' in msg:
@@ -138,7 +164,9 @@ except Exception as exc:
         hint = 'Confira as chaves DATABASE_URL e SETUP_TOKEN nos Secrets.'
     elif isinstance(exc, psycopg.ProgrammingError):
         hint = 'Falha de configuração ou consulta PostgreSQL.'
+    elif state == '23505':
+        hint = 'PLACA OU REGISTRO DE APREENSÃO JÁ EXISTENTE.'
     else:
         hint = 'Falha interna. Consulte o código de diagnóstico.'
-    st.warning(hint)
+    st.warning(hint.upper())
     st.caption(f'Diagnóstico: {type(exc).__name__} | SQLSTATE: {state or "indisponível"}')
