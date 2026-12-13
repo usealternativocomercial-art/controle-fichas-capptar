@@ -35,6 +35,7 @@ def main():
         st.session_state['ficha_generation']=st.session_state.get('ficha_generation',0)+1
         for k in ('ficha_select','ficha_search','ficha_filter','ficha_last_search'):
             st.session_state.pop(k,None)
+    if st.session_state.pop('deleted_ficha',False): st.success('FICHA EXCLUÍDA COM SUCESSO.')
     if st.session_state.pop('saved_ficha',False): st.success('REGISTRO SALVO COM SUCESSO.')
     st.sidebar.image('logo.png')
     st.title('CONTROLE DE FICHAS – CAPPTAR')
@@ -81,23 +82,55 @@ def main():
         st.session_state.clear(); st.rerun()
     page=st.session_state.nav_page
     if page=='Fichas':
-        search=st.text_input('PESQUISAR PLACA, NOME OU CÓDIGO',key='ficha_search')
-        status=st.selectbox('FILTRAR STATUS',['Todos']+STATUS,key='ficha_filter',format_func=str.upper)
-        data=query('SELECT * FROM capptar.fichas ORDER BY id DESC')
-        data=[r for r in data if (status=='Todos' or r['status']==status) and (any(search.strip().casefold() in str(r[k] or '').casefold() for k in ['placa','nome','codigo_controle']) or search.strip().upper().replace('-','').replace(' ','') in str(r['placa'] or '').upper().replace('-','').replace(' ',''))]
-        st.write(f'{len(data)} FICHA(S)')
-        st.dataframe(upper_frame([{FIELDS.get(k,k):r[k] for k in list(FIELDS)+['status']} for r in data]),hide_index=True)
-        choices={r['id']:r for r in data}
+        def open_new():
+            st.session_state.ficha_mode='new'
+            st.session_state.ficha_generation=st.session_state.get('ficha_generation',0)+1
+            st.session_state.pop('found_id',None)
+        st.button('CADASTRAR NOVA FICHA',icon=':material/add_circle:',type='primary',on_click=open_new,use_container_width=True)
+        st.divider()
+        st.subheader('CONSULTAR FICHA EXISTENTE')
         normalized=lambda v: str(v or '').strip().upper().replace('-','').replace(' ','')
-        search_signature=(search,status)
-        if st.session_state.get('ficha_last_search')!=search_signature:
-            exact=[r['id'] for r in data if search.strip() and normalized(r['placa'])==normalized(search)]
-            st.session_state['ficha_select']=exact[0] if len(exact)==1 else (data[0]['id'] if search.strip() and len(data)==1 else None)
-            st.session_state['ficha_last_search']=search_signature
-        if st.session_state.get('ficha_select') not in [None]+list(choices):
-            st.session_state['ficha_select']=None
-        fid=st.selectbox('SELEÇÃO ATUAL',[None]+list(choices),key='ficha_select',format_func=lambda x:'NOVA FICHA' if x is None else str(choices[x]['placa']).upper())
-        old=choices.get(fid,{})
+        with st.form('plate_lookup'):
+            search=st.text_input('PESQUISAR POR PLACA')
+            lookup=st.form_submit_button('PESQUISAR')
+        if lookup:
+            st.session_state.ficha_mode='lookup'
+            st.session_state.ficha_generation=st.session_state.get('ficha_generation',0)+1
+            matches=query("SELECT id FROM capptar.fichas WHERE upper(replace(replace(btrim(placa),'-',''),' ',''))=%s",(normalized(search),)) if normalized(search) else []
+            st.session_state.found_id=matches[0]['id'] if matches else None
+        mode=st.session_state.get('ficha_mode','home')
+        fid=st.session_state.get('found_id') if mode in ('lookup','edit','delete') else None
+        rows=query('SELECT * FROM capptar.fichas WHERE id=%s',(fid,)) if fid else []
+        old=rows[0] if rows else {}
+        if mode in ('lookup','edit','delete'):
+            if not old:
+                st.warning('NENHUMA FICHA LOCALIZADA.'); return
+            st.success('FICHA LOCALIZADA')
+            st.dataframe(upper_frame([{FIELDS.get(k,k):old[k] for k in list(FIELDS)+['status']}]),hide_index=True)
+            c1,c2=st.columns(2)
+            if c1.button('ALTERAR FICHA',icon=':material/edit:',use_container_width=True):
+                st.session_state.ficha_mode='edit'; st.session_state.ficha_generation=st.session_state.get('ficha_generation',0)+1; st.rerun()
+            if admin and c2.button('EXCLUIR FICHA',icon=':material/delete:',use_container_width=True):
+                st.session_state.ficha_mode='delete'; st.rerun()
+            if mode=='delete':
+                if not admin: return
+                st.warning('CONFIRME A EXCLUSÃO DEFINITIVA. FICHAS COM APREENSÃO NÃO PODEM SER EXCLUÍDAS.')
+                if st.button('CANCELAR EXCLUSÃO'):
+                    st.session_state.ficha_mode='lookup'; st.rerun()
+                if st.button('CONFIRMAR EXCLUSÃO',type='primary'):
+                    with conn() as c:
+                        c.execute('SELECT id FROM capptar.fichas WHERE id=%s FOR UPDATE',(fid,))
+                        if c.execute('SELECT id FROM capptar.apreensoes WHERE ficha_id=%s',(fid,)).fetchone():
+                            st.error('EXCLUSÃO BLOQUEADA: EXISTE REGISTRO FINANCEIRO.'); return
+                        c.execute('UPDATE capptar.historico SET ficha_id=NULL WHERE ficha_id=%s',(fid,))
+                        c.execute('DELETE FROM capptar.fichas WHERE id=%s',(fid,))
+                        audit(c,u['id'],f'EXCLUSÃO DA FICHA {fid}')
+                    st.session_state.ficha_mode='home'; st.session_state.pop('found_id',None); st.session_state.deleted_ficha=True; st.rerun()
+                return
+        if mode not in ('new','edit'): return
+        st.subheader('NOVA FICHA' if mode=='new' else 'ALTERAR FICHA')
+        if st.button('CANCELAR'):
+            st.session_state.ficha_mode='home' if mode=='new' else 'lookup'; st.rerun()
         prefix=f"ficha_{st.session_state.get('ficha_generation',0)}_{fid}"
         with st.container(key=prefix):
             cols=st.columns(3); vals={k:cols[i%3].text_input(label.upper(),value=str(old.get(k) or '').upper(),key=f'{prefix}_{k}') for i,(k,label) in enumerate(FIELDS.items())}
@@ -131,11 +164,11 @@ def main():
                     if edit: c.execute('UPDATE capptar.apreensoes SET honorarios=%s,remocao=%s,extra=%s,chaveiro=%s,outros=%s WHERE ficha_id=%s',(*amounts,new))
                     audit(c,u['id'],'EDIÇÃO DE VALORES' if edit else ('CADASTRO' if fid is None else 'EDIÇÃO'),new)
                 st.session_state.saved_ficha=True
-                if fid is None: st.session_state.reset_ficha=True
-                st.rerun()
-            if admin and fid and not prior and st.checkbox('CONFIRMAR EXCLUSÃO DA FICHA') and st.button('EXCLUIR FICHA'):
-                with conn() as c:
-                    c.execute('UPDATE capptar.historico SET ficha_id=NULL WHERE ficha_id=%s',(fid,)); c.execute('DELETE FROM capptar.apreensoes WHERE ficha_id=%s',(fid,)); c.execute('DELETE FROM capptar.fichas WHERE id=%s',(fid,)); audit(c,u['id'],f'Exclusão da ficha {fid}')
+                if fid is None:
+                    st.session_state.reset_ficha=True
+                    st.session_state.ficha_mode='new'
+                else:
+                    st.session_state.ficha_mode='lookup'
                 st.rerun()
     elif page=='Relatórios':
         kind=st.radio('TIPO',['Fichas','Financeiro de apreensões'],horizontal=True,format_func=str.upper)
