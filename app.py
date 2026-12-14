@@ -10,7 +10,7 @@ import json
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
-st.set_page_config(page_title='Capptar | Controle de Fichas V9', layout='wide')
+st.set_page_config(page_title='Capptar | Controle de Fichas V9.1', layout='wide')
 ph=PasswordHasher()
 STATUS=['Localizado','Não localizado','Aguardando mandado','Pedir mandado','Apreendido','Restituído','Removido']
 FIELDS={'marca':'Marca','modelo':'Modelo','ano':'Ano','cor':'Cor','placa':'Placa','assessoria':'Assessoria','banco':'Banco','nome':'Nome','codigo_controle':'Código do controle'}
@@ -29,10 +29,39 @@ def consultar_falcon(placa):
         with urlopen(req, timeout=20) as response:
             data = json.load(response).get('data')
     except HTTPError as exc:
-        messages = {400:'PLACA NÃO LOCALIZADA OU CONSULTA RECUSADA.', 401:'TOKEN FALCON INVÁLIDO.', 403:'CONSULTA NÃO AUTORIZADA PELO PLANO OU TOKEN.', 404:'PLACA OU SERVIÇO NÃO LOCALIZADO.', 429:'LIMITE DE CONSULTAS ATINGIDO. TENTE MAIS TARDE.'}
-        raise ValueError(messages.get(exc.code, 'SERVIÇO FALCON INDISPONÍVEL.')) from None
-    except (URLError, TimeoutError, OSError, ValueError, AttributeError):
-        raise ValueError('FALHA NA CONSULTA FALCON. PREENCHA MANUALMENTE OU TENTE MAIS TARDE.') from None
+        messages = {400:'SOLICITAÇÃO RECUSADA.', 401:'AUTENTICAÇÃO RECUSADA.', 403:'ACESSO PROIBIDO.', 404:'PLACA OU SERVIÇO NÃO LOCALIZADO.', 429:'LIMITE DE CONSULTAS ATINGIDO.'}
+        detail = ''
+        try:
+            raw = exc.read(16384).decode('utf-8', errors='replace')
+            payload = json.loads(raw)
+            if isinstance(payload, dict):
+                parts = []
+                for obj in (payload, payload.get('error'), payload.get('detail')):
+                    if isinstance(obj, dict):
+                        for key in ('code','message','error','detail','reason','error_description'):
+                            val = obj.get(key)
+                            if isinstance(val, str) and val not in parts:
+                                parts.append(val)
+                detail = ' | '.join(parts)
+            if not detail and isinstance(payload, str):
+                detail = payload
+        except (ValueError, OSError, AttributeError):
+            pass
+        detail = detail.replace(token, '[OCULTO]').replace(placa, '[PLACA]')
+        detail = re.sub(r'(?i)fdx_[A-Za-z0-9_-]+|Bearer\s+[^\s,;]+', '[OCULTO]', detail)
+        detail = re.sub(r'https?://[^\s]+', '[URL OCULTA]', detail)
+        detail = re.sub(r'[\x00-\x1f\x7f]', ' ', detail)[:400]
+        # Never show raw response bodies, headers or credentials.
+        msg = f'FALCON HTTP {exc.code}: {messages.get(exc.code, "SERVIÇO INDISPONÍVEL.")}'
+        if detail:
+            msg += ' MOTIVO INFORMADO: ' + detail
+        else:
+            msg += ' A API NÃO FORNECEU MOTIVO JSON LEGÍVEL.'
+        raise ValueError(msg) from None
+    except (URLError, TimeoutError, OSError):
+        raise ValueError('FALCON: FALHA DE CONEXÃO OU TEMPO LIMITE. PREENCHA MANUALMENTE.') from None
+    except (ValueError, AttributeError):
+        raise ValueError('FALCON: RESPOSTA EM FORMATO INESPERADO. PREENCHA MANUALMENTE.') from None
     if not isinstance(data, dict):
         raise ValueError('NENHUM DADO VEICULAR RETORNADO.')
     def clean(k):
@@ -306,7 +335,7 @@ def main():
                         if v: st.session_state[f'{prefix}_{k}'] = v
                     st.success('DADOS LOCALIZADOS. CONFIRA ANTES DE SALVAR.')
                 except ValueError as exc:
-                    st.warning(str(exc))
+                    st.warning(str(exc).replace("`", "").replace("<", "").replace(">", ""))
                 except Exception:
                     st.warning('NÃO FOI POSSÍVEL CONSULTAR A FALCON. PREENCHA MANUALMENTE.')
             st.caption('ANO: FABRICAÇÃO/MODELO (EX.: 2020/2021). CONSULTA OPCIONAL.')
