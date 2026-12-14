@@ -5,14 +5,47 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 from datetime import date
 import pandas as pd
+import re
+import json
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 
-st.set_page_config(page_title='Capptar | Controle de Fichas', layout='wide')
+st.set_page_config(page_title='Capptar | Controle de Fichas V9', layout='wide')
 ph=PasswordHasher()
 STATUS=['Localizado','Não localizado','Aguardando mandado','Pedir mandado','Apreendido','Restituído','Removido']
 FIELDS={'marca':'Marca','modelo':'Modelo','ano':'Ano','cor':'Cor','placa':'Placa','assessoria':'Assessoria','banco':'Banco','nome':'Nome','codigo_controle':'Código do controle'}
 FIELDS.update({'radar_interno':'Radar interno','radar_externo':'Radar externo'})
 RADARS=('radar_interno','radar_externo')
 MONEY=['honorarios','remocao','extra','chaveiro','outros']
+def consultar_falcon(placa):
+    placa = re.sub(r'[ -]', '', placa.upper().strip())
+    if not re.fullmatch(r'[A-Z]{3}[0-9][A-Z0-9][0-9]{2}', placa):
+        raise ValueError('INFORME UMA PLACA VÁLIDA.')
+    token = str(st.secrets.get('FALCON_API_TOKEN', '')).strip()
+    if not token:
+        raise ValueError('TOKEN FALCON NÃO CONFIGURADO.')
+    req = Request(f'https://beta.falcon-server.com.br/data-hub/private/v1/vehicles/{placa}/search', headers={'Authorization': 'Bearer '+token, 'Accept': 'application/json'})
+    try:
+        with urlopen(req, timeout=20) as response:
+            data = json.load(response).get('data')
+    except HTTPError as exc:
+        messages = {400:'PLACA NÃO LOCALIZADA OU CONSULTA RECUSADA.', 401:'TOKEN FALCON INVÁLIDO.', 403:'CONSULTA NÃO AUTORIZADA PELO PLANO OU TOKEN.', 404:'PLACA OU SERVIÇO NÃO LOCALIZADO.', 429:'LIMITE DE CONSULTAS ATINGIDO. TENTE MAIS TARDE.'}
+        raise ValueError(messages.get(exc.code, 'SERVIÇO FALCON INDISPONÍVEL.')) from None
+    except (URLError, TimeoutError, OSError, ValueError, AttributeError):
+        raise ValueError('FALHA NA CONSULTA FALCON. PREENCHA MANUALMENTE OU TENTE MAIS TARDE.') from None
+    if not isinstance(data, dict):
+        raise ValueError('NENHUM DADO VEICULAR RETORNADO.')
+    def clean(k):
+        v=data.get(k)
+        return str(v).strip().upper() if isinstance(v,(str,int)) else ''
+    if clean('placa') and re.sub(r'[ -]', '', clean('placa')) != placa:
+        raise ValueError('A API RETORNOU UMA PLACA DIFERENTE.')
+    ano, modelo_ano = clean('ano'), clean('ano_modelo')
+    result={'marca':clean('marca'),'modelo':clean('modelo'),'cor':clean('cor'),'ano':f'{ano}/{modelo_ano}' if ano and modelo_ano else ano or modelo_ano}
+    if not any(result.values()):
+        raise ValueError('NENHUM DADO BÁSICO RETORNADO.')
+    return result
+
 def conn():
     return psycopg.connect(st.secrets['DATABASE_URL'], sslmode='require', row_factory=dict_row, connect_timeout=10)
 def query(sql,args=()):
@@ -263,7 +296,26 @@ def main():
             st.session_state.ficha_mode='home' if mode=='new' else 'lookup'; st.rerun()
         prefix=f"ficha_{st.session_state.get('ficha_generation',0)}_{fid}"
         with st.container(key=prefix):
-            cols=st.columns(3); vals={k:cols[i%3].text_input(label.upper(),value=str(old.get(k) or '').upper(),key=f'{prefix}_{k}') for i,(k,label) in enumerate((k,label) for k,label in FIELDS.items() if k not in RADARS)}
+            plate_col, lookup_col = st.columns([2,1])
+            plate = plate_col.text_input('PLACA',value=str(old.get('placa') or '').upper(),key=f'{prefix}_placa')
+            if lookup_col.button('CONSULTAR PLACA',key=f'{prefix}_falcon',use_container_width=True):
+                try:
+                    with st.spinner('CONSULTANDO FALCON...'):
+                        dados = consultar_falcon(plate)
+                    for k,v in dados.items():
+                        if v: st.session_state[f'{prefix}_{k}'] = v
+                    st.success('DADOS LOCALIZADOS. CONFIRA ANTES DE SALVAR.')
+                except ValueError as exc:
+                    st.warning(str(exc))
+                except Exception:
+                    st.warning('NÃO FOI POSSÍVEL CONSULTAR A FALCON. PREENCHA MANUALMENTE.')
+            st.caption('ANO: FABRICAÇÃO/MODELO (EX.: 2020/2021). CONSULTA OPCIONAL.')
+            cols=st.columns(3)
+            vals={'placa':plate}
+            for i,(k,label) in enumerate((k,label) for k,label in FIELDS.items() if k not in RADARS and k!='placa'):
+                key=f'{prefix}_{k}'
+                if key not in st.session_state: st.session_state[key]=str(old.get(k) or '').upper()
+                vals[k]=cols[i%3].text_input(label.upper(),key=key)
             radar_cols=st.columns(2)
             for i,k in enumerate(RADARS):
                 options=['SIM','NÃO']
@@ -292,9 +344,9 @@ def main():
                 if not vals['placa'] or not vals['codigo_controle']: st.error('PLACA E CÓDIGO SÃO OBRIGATÓRIOS.'); return
                 with conn() as c:
                     if fid is None:
-                        new=c.execute('INSERT INTO capptar.fichas ('+','.join(FIELDS)+',status,criado_por) VALUES ('+','.join(['%s']*(len(FIELDS)+2))+') RETURNING id',(*vals.values(),s,u['id'])).fetchone()['id']
+                        new=c.execute('INSERT INTO capptar.fichas ('+','.join(FIELDS)+',status,criado_por) VALUES ('+','.join(['%s']*(len(FIELDS)+2))+') RETURNING id',(*(vals[k] for k in FIELDS),s,u['id'])).fetchone()['id']
                     else:
-                        result=c.execute('UPDATE capptar.fichas SET '+','.join(k+'=%s' for k in FIELDS)+',status=%s,atualizado_em=now() WHERE id=%s AND atualizado_em=%s RETURNING id',(*vals.values(),s,fid,old['atualizado_em'])).fetchone()
+                        result=c.execute('UPDATE capptar.fichas SET '+','.join(k+'=%s' for k in FIELDS)+',status=%s,atualizado_em=now() WHERE id=%s AND atualizado_em=%s RETURNING id',(*(vals[k] for k in FIELDS),s,fid,old['atualizado_em'])).fetchone()
                         if not result: st.error('FICHA ALTERADA POR OUTRO USUÁRIO. RECARREGUE.'); return
                         new=fid
                     if record: c.execute('INSERT INTO capptar.apreensoes(ficha_id,data_apreensao,honorarios,remocao,extra,chaveiro,outros) VALUES (%s,%s,%s,%s,%s,%s,%s)',(new,d,*amounts))
