@@ -31,6 +31,124 @@ def upper_frame(rows):
     df.columns=[str(k).upper() for k in df.columns]
     return df
 
+def admin_lock(c,u):
+    if not c.execute("SELECT id FROM capptar.usuarios WHERE id=%s AND ativo AND perfil='Administrador' FOR SHARE",(u['id'],)).fetchone():
+        raise PermissionError('ADMIN')
+
+def brl(v):
+    return 'R$ '+f'{v:,.2f}'.replace(',','X').replace('.',',').replace('X','.')
+
+def export8(rows,name):
+    df=upper_frame(rows)
+    st.dataframe(df,hide_index=True)
+    for k in df.columns:
+        df[k]=df[k].map(lambda v:"'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v)
+    st.download_button('EXPORTAR CSV',df.to_csv(index=False,sep=';').encode('utf-8-sig'),name,key=name)
+
+def prestadores(u):
+    st.subheader('PRESTADORES DE SERVIÇOS')
+    rows=query('SELECT * FROM capptar.prestadores ORDER BY nome,id')
+    export8(rows,'prestadores.csv')
+    opts={r['id']:r for r in rows}
+    pid=st.selectbox('PRESTADOR',[None]+list(opts),format_func=lambda x: 'NOVO PRESTADOR' if x is None else f"{opts[x]['nome']} (ID {x})")
+    old=opts.get(pid,{})
+    fields={'nome':'NOME / RAZÃO SOCIAL','documento':'CPF / CNPJ','telefone':'TELEFONE','email':'E-MAIL','cidade':'CIDADE','uf':'UF','servicos':'TIPOS DE SERVIÇO','pix':'CHAVE PIX','dados_bancarios':'DADOS BANCÁRIOS','observacoes':'OBSERVAÇÕES'}
+    with st.form(f'prestador_{pid}'):
+        vals={k:st.text_input(label,value=old.get(k) or '') for k,label in fields.items()}
+        active=st.checkbox('ATIVO',old.get('ativo',True))
+        if st.form_submit_button('SALVAR PRESTADOR'):
+            if not vals['nome'].strip(): st.error('INFORME O NOME.'); return
+            vals={k:v.strip() if k in ('email','pix','dados_bancarios') else v.strip().upper() for k,v in vals.items()}
+            with conn() as c:
+                admin_lock(c,u)
+                if pid is None:
+                    c.execute('INSERT INTO capptar.prestadores ('+','.join(fields)+',ativo) VALUES ('+','.join(['%s']*(len(fields)+1))+')',(*vals.values(),active))
+                else:
+                    c.execute('UPDATE capptar.prestadores SET '+','.join(k+'=%s' for k in fields)+',ativo=%s WHERE id=%s',(*vals.values(),active,pid))
+                audit(c,u['id'],'CADASTRO / EDIÇÃO DE PRESTADOR')
+            st.session_state.fin_msg='PRESTADOR SALVO COM SUCESSO.'; st.rerun()
+
+def financeiro(u):
+    from decimal import Decimal
+    st.subheader('FINANCEIRO')
+    labels=dict(zip(MONEY,['HONORÁRIOS','REMOÇÃO','EXTRA','CHAVEIRO','OUTROS']))
+    rows=query('''SELECT t.*,f.placa,f.assessoria,f.banco,f.codigo_controle,a.data_apreensao,p.nome AS prestador,coalesce(b.baixado,0) AS baixado FROM capptar.financeiro_titulos t JOIN capptar.fichas f ON f.id=t.ficha_id JOIN capptar.apreensoes a ON a.ficha_id=f.id LEFT JOIN capptar.prestadores p ON p.id=t.prestador_id LEFT JOIN (SELECT titulo_id,sum(valor) AS baixado FROM capptar.financeiro_baixas WHERE NOT estornado GROUP BY titulo_id) b ON b.titulo_id=t.id ORDER BY t.id''')
+    for r in rows:
+        r['saldo']=r['valor']-r['baixado']
+        r['situacao']='QUITADO' if not r['saldo'] else 'VENCIDO' if r['vencimento'] and r['vencimento']<date.today() else 'PARCIAL' if r['baixado'] else 'PENDENTE'
+    tab,manage,cash=st.tabs(['PAINEL E RELATÓRIOS','LANÇAMENTOS E BAIXAS','FLUXO DE CAIXA'])
+    with tab:
+        filtered=rows[:]
+        for k in ('placa','assessoria','banco','prestador','situacao','codigo_controle'):
+            sel=st.selectbox(k.upper(),['TODOS']+sorted({str(r[k]) for r in filtered if r[k]}),key='fin_filter_'+k)
+            if sel!='TODOS': filtered=[r for r in filtered if str(r[k])==sel]
+        if st.checkbox('FILTRAR DATA DE APREENSÃO'):
+            a=st.date_input('DE',date.today().replace(day=1),format='DD/MM/YYYY',key='fin_start'); b=st.date_input('ATÉ',date.today(),format='DD/MM/YYYY',key='fin_end'); filtered=[r for r in filtered if a<=r['data_apreensao']<=b]
+        rec=sum(r['valor'] for r in filtered if r['natureza']=='RECEBER'); cost=sum(r['valor'] for r in filtered if r['natureza']=='PAGAR'); got=sum(r['baixado'] for r in filtered if r['natureza']=='RECEBER'); paid=sum(r['baixado'] for r in filtered if r['natureza']=='PAGAR')
+        for i,(label,v) in enumerate([('RECEITA PREVISTA',rec),('CUSTO PREVISTO',cost),('RECEBIDO',got),('PAGO',paid),('A RECEBER',rec-got),('A PAGAR',cost-paid),('LUCRO PREVISTO',rec-cost),('RESULTADO DE CAIXA',got-paid)]):
+            if i%4==0: cols=st.columns(4)
+            cols[i%4].metric(label,brl(v))
+        st.caption('RESULTADO DIRETO DOS SERVIÇOS LANÇADOS, SEM IMPOSTOS OU DESPESAS GERAIS NÃO CADASTRADAS.')
+        export8(filtered,'financeiro.csv')
+    with manage:
+        fichas={r['ficha_id']:r['placa'] for r in rows}
+        if not fichas: st.info('NENHUMA APREENSÃO REGISTRADA.'); return
+        fid=st.selectbox('PLACA',list(fichas),format_func=lambda x:fichas[x],key='fin_ficha')
+        providers={r['id']:r['nome'] for r in query('SELECT id,nome FROM capptar.prestadores WHERE ativo ORDER BY nome')}
+        with st.expander('NOVO CUSTO / CONTA A PAGAR'):
+            if not providers: st.info('CADASTRE UM PRESTADOR ATIVO PRIMEIRO.')
+            else:
+                with st.form(f'cost_{fid}',clear_on_submit=True):
+                    service=st.selectbox('SERVIÇO',MONEY,format_func=labels.get); provider=st.selectbox('PRESTADOR',list(providers),format_func=providers.get); amount=st.number_input('VALOR CONTRATADO',min_value=0.0,step=0.01); due=st.date_input('VENCIMENTO',date.today(),format='DD/MM/YYYY')
+                    if st.form_submit_button('LANÇAR CUSTO'):
+                        if amount<=0: st.error('INFORME UM VALOR POSITIVO.'); return
+                        with conn() as c:
+                            admin_lock(c,u)
+                            c.execute('SELECT id FROM capptar.fichas WHERE id=%s FOR UPDATE',(fid,))
+                            if not c.execute('SELECT id FROM capptar.apreensoes WHERE ficha_id=%s',(fid,)).fetchone(): raise ValueError('FICHA SEM APREENSAO')
+                            c.execute("INSERT INTO capptar.financeiro_titulos(ficha_id,servico,natureza,prestador_id,valor,vencimento) VALUES (%s,%s,'PAGAR',%s,%s,%s)",(fid,service,provider,Decimal(str(amount)),due)); audit(c,u['id'],'NOVO CUSTO FINANCEIRO',fid)
+                        st.session_state.fin_msg='CUSTO LANÇADO.'; st.rerun()
+        titles={r['id']:r for r in rows if r['ficha_id']==fid}
+        st.dataframe(upper_frame(list(titles.values())),hide_index=True)
+        tid=st.selectbox('CONTA / SERVIÇO',list(titles),format_func=lambda x:f"{titles[x]['natureza']} | {labels[titles[x]['servico']]} | {titles[x]['prestador'] or ''} | ID {x}")
+        t=titles[tid]; st.metric('SALDO DA CONTA',brl(t['saldo']))
+        with st.form(f'edit_title_{tid}'):
+            due=st.date_input('VENCIMENTO',t['vencimento'],format='DD/MM/YYYY'); value=st.number_input('VALOR PREVISTO',min_value=0.0,value=float(t['valor']),step=0.01,disabled=t['natureza']=='RECEBER')
+            if st.form_submit_button('ATUALIZAR CONTA'):
+                with conn() as c:
+                    admin_lock(c,u)
+                    c.execute('SELECT id FROM capptar.fichas WHERE id=%s FOR UPDATE',(fid,))
+                    if t['natureza']=='PAGAR': c.execute('UPDATE capptar.financeiro_titulos SET valor=%s,vencimento=%s WHERE id=%s',(Decimal(str(value)),due,tid))
+                    else: c.execute('UPDATE capptar.financeiro_titulos SET vencimento=%s WHERE id=%s',(due,tid))
+                    audit(c,u['id'],'EDIÇÃO DE CONTA FINANCEIRA',fid)
+                st.rerun()
+        with st.form(f'baixa_{tid}',clear_on_submit=True):
+            amount=st.number_input('VALOR DA BAIXA',min_value=0.0,step=0.01); day=st.date_input('DATA DA BAIXA',date.today(),max_value=date.today(),format='DD/MM/YYYY'); method=st.selectbox('FORMA',['PIX','TRANSFERÊNCIA','BOLETO','DINHEIRO','OUTROS']); note=st.text_input('OBSERVAÇÃO')
+            if st.form_submit_button('DAR BAIXA'):
+                v=Decimal(str(amount)).quantize(Decimal('0.01'))
+                with conn() as c:
+                    admin_lock(c,u)
+                    c.execute('SELECT id FROM capptar.fichas WHERE id=%s FOR UPDATE',(fid,))
+                    locked=c.execute('SELECT valor FROM capptar.financeiro_titulos WHERE id=%s FOR UPDATE',(tid,)).fetchone()
+                    used=c.execute('SELECT coalesce(sum(valor),0) AS total FROM capptar.financeiro_baixas WHERE titulo_id=%s AND NOT estornado',(tid,)).fetchone()['total']
+                    if not locked or v<=0 or v>locked['valor']-used: st.error('VALOR INVÁLIDO OU SUPERIOR AO SALDO.'); return
+                    c.execute('INSERT INTO capptar.financeiro_baixas(titulo_id,valor,data_baixa,forma,observacao,usuario_id) VALUES (%s,%s,%s,%s,%s,%s)',(tid,v,day,method,note.strip().upper(),u['id'])); audit(c,u['id'],f'BAIXA FINANCEIRA CONTA {tid}',fid)
+                st.session_state.fin_msg='BAIXA REGISTRADA.'; st.rerun()
+        movements=query('SELECT * FROM capptar.financeiro_baixas WHERE titulo_id=%s ORDER BY id DESC',(tid,)); st.dataframe(upper_frame(movements),hide_index=True)
+        valid={r['id']:r for r in movements if not r['estornado']}
+        if valid:
+            bid=st.selectbox('BAIXA PARA ESTORNAR',list(valid),format_func=lambda x:f"ID {x} | {brl(valid[x]['valor'])}")
+            if st.checkbox('CONFIRMO O ESTORNO') and st.button('ESTORNAR BAIXA'):
+                with conn() as c:
+                    admin_lock(c,u); c.execute('SELECT id FROM capptar.fichas WHERE id=%s FOR UPDATE',(fid,)); c.execute('SELECT id FROM capptar.financeiro_titulos WHERE id=%s FOR UPDATE',(tid,))
+                    if c.execute('UPDATE capptar.financeiro_baixas SET estornado=true,estornado_em=now(),estornado_por=%s WHERE id=%s AND titulo_id=%s AND NOT estornado',(u['id'],bid,tid)).rowcount: audit(c,u['id'],f'ESTORNO BAIXA {bid}',fid)
+                st.rerun()
+    with cash:
+        a=st.date_input('INÍCIO',date.today().replace(day=1),format='DD/MM/YYYY'); b=st.date_input('FIM',date.today(),format='DD/MM/YYYY')
+        mov=query('''SELECT b.id,b.data_baixa,b.valor,b.forma,b.estornado,t.natureza,t.servico,f.placa,p.nome AS prestador FROM capptar.financeiro_baixas b JOIN capptar.financeiro_titulos t ON t.id=b.titulo_id JOIN capptar.fichas f ON f.id=t.ficha_id LEFT JOIN capptar.prestadores p ON p.id=t.prestador_id WHERE b.data_baixa BETWEEN %s AND %s ORDER BY b.data_baixa,b.id''',(a,b))
+        st.metric('RESULTADO DE CAIXA NO PERÍODO',brl(sum(r['valor']*(1 if r['natureza']=='RECEBER' else -1) for r in mov if not r['estornado'])))
+        export8(mov,'fluxo_caixa.csv')
+
 def main():
     st.markdown("""<style>[data-testid=stTextInput] input:not([type=password]) {text-transform:uppercase;} [data-testid=stSidebar] button {justify-content:flex-start; border-radius:8px; min-height:44px;} [data-testid=stSidebar] button[kind=primary] {background:#176b32;color:white;border-color:#176b32;} </style>""",unsafe_allow_html=True)
     if st.session_state.pop('reset_ficha',False):
@@ -67,12 +185,12 @@ def main():
     if not rows: st.session_state.clear(); st.rerun()
     u=rows[0]; admin=u['perfil']=='Administrador'; finance=u['perfil']!='Operador'
     st.sidebar.write((u['nome']+' | '+u['perfil']).upper())
-    pages=['Fichas','Relatórios']+(['Gestão de usuários','Histórico'] if admin else [])
+    pages=['Fichas','Relatórios']+(['Financeiro','Prestadores','Gestão de usuários','Histórico'] if admin else [])
     st.sidebar.divider()
     st.sidebar.caption('MENU PRINCIPAL')
     if st.session_state.get('nav_page') not in pages:
         st.session_state.nav_page=pages[0]
-    icons={'Fichas':':material/folder_open:','Relatórios':':material/bar_chart:','Gestão de usuários':':material/group:','Histórico':':material/history:'}
+    icons={'Financeiro':':material/payments:','Prestadores':':material/groups:','Fichas':':material/folder_open:','Relatórios':':material/bar_chart:','Gestão de usuários':':material/group:','Histórico':':material/history:'}
     def navigate(target):
         st.session_state.nav_page=target
     for target in pages:
@@ -83,6 +201,12 @@ def main():
     if st.sidebar.button('SAIR DO SISTEMA',icon=':material/logout:',use_container_width=True):
         st.session_state.clear(); st.rerun()
     page=st.session_state.nav_page
+    if st.session_state.pop('fin_msg',None): st.success('OPERAÇÃO FINANCEIRA SALVA COM SUCESSO.')
+    if page in ('Financeiro','Prestadores'):
+        if not admin: st.error('ACESSO NÃO AUTORIZADO.'); return
+        if page=='Financeiro': financeiro(u)
+        else: prestadores(u)
+        return
     if page=='Fichas':
         def open_new():
             st.session_state.ficha_mode='new'
