@@ -24,7 +24,7 @@ def consultar_falcon(placa):
     token = str(st.secrets.get('FALCON_API_TOKEN', '')).strip()
     if not token:
         raise ValueError('TOKEN FALCON NÃO CONFIGURADO.')
-    req = Request(f'https://beta.falcon-server.com.br/data-hub/private/v1/vehicles/{placa}/search', headers={'Authorization': 'Bearer '+token, 'Accept': 'application/json'})
+    req = Request(f'https://beta.falcon-server.com.br/data-hub/private/v1/vehicles/{placa}/search', headers={'Authorization': 'Bearer '+token, 'Accept': 'application/json', 'User-Agent': 'Capptar/1.0'})
     try:
         with urlopen(req, timeout=20) as response:
             data = json.load(response).get('data')
