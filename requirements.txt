@@ -3,3 +3,4 @@ psycopg[binary]>=3.2,<4
 argon2-cffi>=23
 pandas>=2,<3
 num2words
+lxml
