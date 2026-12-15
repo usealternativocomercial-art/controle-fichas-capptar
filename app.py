@@ -10,7 +10,7 @@ import json
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
-st.set_page_config(page_title='Capptar | Controle de Fichas V9.4', layout='wide')
+st.set_page_config(page_title='Capptar | Controle de Fichas V9.5', layout='wide')
 ph=PasswordHasher()
 STATUS=['Localizado','Não localizado','Aguardando mandado','Pedir mandado','Apreendido','Restituído','Removido']
 FIELDS={'marca':'Marca','modelo':'Modelo','ano':'Ano','cor':'Cor','placa':'Placa','assessoria':'Assessoria','banco':'Banco','nome':'Nome','codigo_controle':'Código do controle'}
@@ -19,7 +19,7 @@ FIELDS['observacoes']='Observações'
 FIELDS['forma_captacao']='Forma de captação'
 CAPTACAO=('ATIVA','RECEPTIVA')
 RADARS=('radar_interno','radar_externo')
-MONEY=['honorarios','remocao','extra','chaveiro','outros']
+MONEY=['honorarios','estadias','remocao','extra','chaveiro','outros']
 def consultar_falcon(placa):
     placa = re.sub(r'[ -]', '', placa.upper().strip())
     if not re.fullmatch(r'[A-Z]{3}[0-9][A-Z0-9][0-9]{2}', placa):
@@ -136,7 +136,7 @@ def prestadores(u):
 def financeiro(u):
     from decimal import Decimal
     st.subheader('FINANCEIRO')
-    labels=dict(zip(MONEY,['HONORÁRIOS','REMOÇÃO','EXTRA','CHAVEIRO','OUTROS']))
+    labels=dict(zip(MONEY,['HONORÁRIOS','ESTADIAS','REMOÇÃO','EXTRA','CHAVEIRO','OUTROS']))
     rows=query('''SELECT t.*,f.placa,f.assessoria,f.banco,f.codigo_controle,a.data_apreensao,p.nome AS prestador,coalesce(b.baixado,0) AS baixado FROM capptar.financeiro_titulos t JOIN capptar.fichas f ON f.id=t.ficha_id JOIN capptar.apreensoes a ON a.ficha_id=f.id LEFT JOIN capptar.prestadores p ON p.id=t.prestador_id LEFT JOIN (SELECT titulo_id,sum(valor) AS baixado FROM capptar.financeiro_baixas WHERE NOT estornado GROUP BY titulo_id) b ON b.titulo_id=t.id ORDER BY t.id''')
     for r in rows:
         r['saldo']=r['valor']-r['baixado']
@@ -368,7 +368,7 @@ def main():
             if finance and (record or edit):
                 st.subheader('REGISTRO DE APREENSÃO')
                 d=st.date_input('DATA DA APREENSÃO',prior['data_apreensao'] if prior else date.today(),format='DD/MM/YYYY',key=f'{prefix}_date',disabled=edit)
-                amounts=[st.number_input(label,min_value=0.0,value=float(prior[k]) if prior else 0.0,step=0.01,format='%.2f',key=f'{prefix}_{k}') for k,label in zip(MONEY,['HONORÁRIOS','REMOÇÃO','EXTRA','CHAVEIRO','OUTROS'])]
+                amounts=[st.number_input(label,min_value=0.0,value=float(prior[k]) if prior else 0.0,step=0.01,format='%.2f',key=f'{prefix}_{k}') for k,label in zip(MONEY,['HONORÁRIOS','ESTADIAS','REMOÇÃO','EXTRA','CHAVEIRO','OUTROS'])]
                 st.write('TOTAL: R$ '+f'{sum(amounts):,.2f}'.replace(',','X').replace('.',',').replace('X','.'))
             if st.button('SALVAR FICHA',disabled=record and not finance):
                 if any(vals[k] not in ('SIM','NÃO') for k in RADARS):
@@ -386,8 +386,8 @@ def main():
                         result=c.execute('UPDATE capptar.fichas SET '+','.join(k+'=%s' for k in FIELDS)+',status=%s,atualizado_em=now() WHERE id=%s AND atualizado_em=%s RETURNING id',(*(vals[k] for k in FIELDS),s,fid,old['atualizado_em'])).fetchone()
                         if not result: st.error('FICHA ALTERADA POR OUTRO USUÁRIO. RECARREGUE.'); return
                         new=fid
-                    if record: c.execute('INSERT INTO capptar.apreensoes(ficha_id,data_apreensao,honorarios,remocao,extra,chaveiro,outros) VALUES (%s,%s,%s,%s,%s,%s,%s)',(new,d,*amounts))
-                    if edit: c.execute('UPDATE capptar.apreensoes SET honorarios=%s,remocao=%s,extra=%s,chaveiro=%s,outros=%s WHERE ficha_id=%s',(*amounts,new))
+                    if record: c.execute('INSERT INTO capptar.apreensoes(ficha_id,data_apreensao,honorarios,estadias,remocao,extra,chaveiro,outros) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)',(new,d,*amounts))
+                    if edit: c.execute('UPDATE capptar.apreensoes SET honorarios=%s,estadias=%s,remocao=%s,extra=%s,chaveiro=%s,outros=%s WHERE ficha_id=%s',(*amounts,new))
                     audit(c,u['id'],'EDIÇÃO DE VALORES' if edit else ('CADASTRO' if fid is None else 'EDIÇÃO'),new)
                 st.session_state.saved_ficha=True
                 if fid is None:
@@ -400,7 +400,7 @@ def main():
         kind=st.radio('TIPO',['Fichas','Financeiro de apreensões'] if finance else ['Fichas'],horizontal=True,format_func=str.upper,key='report_finance' if finance else 'report_operator')
         if kind!='Fichas' and not finance:
             st.error('ACESSO NÃO AUTORIZADO.'); return
-        data=query('SELECT f.* FROM capptar.fichas f' if kind=='Fichas' else 'SELECT f.*,a.data_apreensao,a.honorarios,a.remocao,a.extra,a.chaveiro,a.outros,(a.honorarios+a.remocao+a.extra+a.chaveiro+a.outros) AS total FROM capptar.fichas f JOIN capptar.apreensoes a ON a.ficha_id=f.id')
+        data=query('SELECT f.* FROM capptar.fichas f' if kind=='Fichas' else 'SELECT f.*,a.data_apreensao,a.honorarios,a.estadias,a.remocao,a.extra,a.chaveiro,a.outros,(a.honorarios+a.estadias+a.remocao+a.extra+a.chaveiro+a.outros) AS total FROM capptar.fichas f JOIN capptar.apreensoes a ON a.ficha_id=f.id')
         for k in ['status','assessoria','banco']:
             selected=st.selectbox(k.upper(),['Todos']+sorted({r[k] for r in data if r[k]})); data=[r for r in data if selected=='Todos' or r[k]==selected]
         if st.checkbox('FILTRAR POR PERÍODO'):
