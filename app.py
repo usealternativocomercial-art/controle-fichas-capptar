@@ -10,12 +10,14 @@ import json
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
-st.set_page_config(page_title='Capptar | Controle de Fichas V9.3', layout='wide')
+st.set_page_config(page_title='Capptar | Controle de Fichas V9.4', layout='wide')
 ph=PasswordHasher()
 STATUS=['Localizado','Não localizado','Aguardando mandado','Pedir mandado','Apreendido','Restituído','Removido']
 FIELDS={'marca':'Marca','modelo':'Modelo','ano':'Ano','cor':'Cor','placa':'Placa','assessoria':'Assessoria','banco':'Banco','nome':'Nome','codigo_controle':'Código do controle'}
 FIELDS.update({'radar_interno':'Radar interno','radar_externo':'Radar externo'})
 FIELDS['observacoes']='Observações'
+FIELDS['forma_captacao']='Forma de captação'
+CAPTACAO=('ATIVA','RECEPTIVA')
 RADARS=('radar_interno','radar_externo')
 MONEY=['honorarios','remocao','extra','chaveiro','outros']
 def consultar_falcon(placa):
@@ -342,11 +344,13 @@ def main():
             st.caption('ANO: FABRICAÇÃO/MODELO (EX.: 2020/2021). CONSULTA OPCIONAL.')
             cols=st.columns(3)
             vals={'placa':plate}
-            for i,(k,label) in enumerate((k,label) for k,label in FIELDS.items() if k not in RADARS and k not in ('placa','observacoes')):
+            for i,(k,label) in enumerate((k,label) for k,label in FIELDS.items() if k not in RADARS and k not in ('placa','observacoes','forma_captacao')):
                 key=f'{prefix}_{k}'
                 if key not in st.session_state: st.session_state[key]=str(old.get(k) or '').upper()
                 vals[k]=cols[i%3].text_input(label.upper(),key=key)
             vals['observacoes']=st.text_area('OBSERVAÇÕES (OPCIONAL)',value=str(old.get('observacoes') or ''),key=f'{prefix}_observacoes',height=120)
+            current_captacao=old.get('forma_captacao')
+            vals['forma_captacao']=st.radio('FORMA DE CAPTAÇÃO *',CAPTACAO,index=CAPTACAO.index(current_captacao) if current_captacao in CAPTACAO else None,horizontal=True,key=f'{prefix}_forma_captacao')
             radar_cols=st.columns(2)
             for i,k in enumerate(RADARS):
                 options=['SIM','NÃO']
@@ -369,6 +373,8 @@ def main():
             if st.button('SALVAR FICHA',disabled=record and not finance):
                 if any(vals[k] not in ('SIM','NÃO') for k in RADARS):
                     st.error('RESPONDA RADAR INTERNO E RADAR EXTERNO.'); return
+                if vals['forma_captacao'] not in CAPTACAO:
+                    st.error('RESPONDA A FORMA DE CAPTAÇÃO.'); return
                 vals={k:vals[k].strip().upper() for k in FIELDS}
                 vals['placa']=vals['placa'].replace('-','').replace(' ','')
                 if prior and vals['placa'] != str(old['placa']).strip().upper().replace('-','').replace(' ',''): st.error('NÃO É POSSÍVEL ALTERAR A PLACA DE UMA FICHA COM APREENSÃO.'); return
